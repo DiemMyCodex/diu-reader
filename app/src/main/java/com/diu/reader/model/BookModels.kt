@@ -6,10 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class BookSourceType(val badgeLabel: String) {
     BUILT_IN("Có sẵn"),
-    EPUB("EPUB"),
-    TXT("TXT"),
-    MARKDOWN("MD"),
-    PASTED("Dán chữ")
+    CLOUD("Kho Dịu")
 }
 
 @Immutable
@@ -34,6 +31,7 @@ data class BookMeta(
     val title: String,
     val author: String,
     val subtitle: String = "",
+    val badge: String = "",
     val sourceType: BookSourceType,
     val chapterCount: Int,
     val wordCount: Int,
@@ -41,15 +39,21 @@ data class BookMeta(
     val currentParagraphIndex: Int = 0,
     val progressFraction: Float = 0f,
     val addedAtMillis: Long,
-    val lastOpenedAtMillis: Long = 0L
+    val lastOpenedAtMillis: Long = 0L,
+    val remoteUpdatedAtMillis: Long = 0L,
+    val isNew: Boolean = false
 ) {
     val estimatedMinutes: Int
         get() = ((wordCount + 179) / 180).coerceAtLeast(1)
+
+    val displayBadge: String
+        get() = badge.ifBlank { sourceType.badgeLabel }
 }
 
 @Immutable
 @Serializable
 data class LibraryIndex(
     val seeded: Boolean = false,
-    val books: List<BookMeta> = emptyList()
+    val books: List<BookMeta> = emptyList(),
+    val deletedBookIds: List<String> = emptyList()
 )

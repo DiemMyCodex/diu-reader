@@ -2,6 +2,7 @@ package com.diu.reader.data
 
 import com.diu.reader.model.BookContent
 import com.diu.reader.model.BookMeta
+import com.diu.reader.model.BookSourceType
 import com.diu.reader.model.LibraryIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -10,6 +11,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+
+data class SyncUpsertResult(
+    val books: List<BookMeta>,
+    val wasNew: Boolean
+)
 
 class LibraryStore(
     private val rootDir: File
@@ -44,18 +50,93 @@ class LibraryStore(
             }
         }
 
-    suspend fun saveImportedBook(meta: BookMeta, content: BookContent): List<BookMeta> =
+    suspend fun getDeletedBookIds(): Set<String> =
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                ensureDirs()
-                writeAtomic(bookFile(meta.id), json.encodeToString(content))
-                val index = readIndexLocked()
-                val updated = listOf(meta) + index.books.filterNot { it.id == meta.id }
-                val nextIndex = index.copy(seeded = true, books = updated)
-                writeAtomic(indexFile, json.encodeToString(nextIndex))
-                sortBooks(updated)
+                readIndexLocked().deletedBookIds.toSet()
             }
         }
+
+    suspend fun hasBookContent(bookId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                bookFile(bookId).exists()
+            }
+        }
+
+    suspend fun upsertSyncedBook(
+        entry: RemoteBookEntry,
+        content: BookContent,
+        nowMillis: Long = System.currentTimeMillis()
+    ): SyncUpsertResult = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureDirs()
+            writeAtomic(bookFile(entry.id), json.encodeToString(content))
+            val index = readIndexLocked()
+            val existing = index.books.firstOrNull { it.id == entry.id }
+            val actualChapterCount = content.chapters.size.coerceAtLeast(1)
+            val actualWordCount = if (entry.wordCount > 0) {
+                entry.wordCount
+            } else {
+                content.chapters.sumOf { ch ->
+                    ch.paragraphs.sumOf { p -> p.split(Regex("\\s+")).count { it.isNotBlank() } }
+                }
+            }
+
+            val mergedMeta = if (existing != null) {
+                val safeChapter = existing.currentChapterIndex.coerceIn(0, actualChapterCount - 1)
+                val safeParaCount = content.chapters.getOrNull(safeChapter)?.paragraphs?.size ?: 1
+                val safePara = existing.currentParagraphIndex.coerceIn(0, (safeParaCount - 1).coerceAtLeast(0))
+                existing.copy(
+                    title = entry.title.trim(),
+                    author = entry.author.trim(),
+                    subtitle = entry.subtitle.trim(),
+                    badge = entry.badge.trim(),
+                    sourceType = BookSourceType.CLOUD,
+                    chapterCount = actualChapterCount,
+                    wordCount = actualWordCount,
+                    currentChapterIndex = safeChapter,
+                    currentParagraphIndex = safePara,
+                    progressFraction = computeProgressFraction(
+                        chapterIndex = safeChapter,
+                        chapterCount = actualChapterCount,
+                        paragraphIndex = safePara,
+                        chapterParagraphCount = safeParaCount
+                    ),
+                    remoteUpdatedAtMillis = entry.updatedAtMillis,
+                    isNew = existing.lastOpenedAtMillis == 0L && entry.updatedAtMillis > existing.remoteUpdatedAtMillis
+                )
+            } else {
+                BookMeta(
+                    id = entry.id,
+                    title = entry.title.trim(),
+                    author = entry.author.trim(),
+                    subtitle = entry.subtitle.trim(),
+                    badge = entry.badge.trim(),
+                    sourceType = BookSourceType.CLOUD,
+                    chapterCount = actualChapterCount,
+                    wordCount = actualWordCount,
+                    addedAtMillis = entry.updatedAtMillis.takeIf { it > 0L } ?: nowMillis,
+                    lastOpenedAtMillis = 0L,
+                    remoteUpdatedAtMillis = entry.updatedAtMillis,
+                    isNew = true
+                )
+            }
+
+            val updatedBooks = listOf(mergedMeta) + index.books.filterNot { it.id == entry.id }
+            val nextDeleted = index.deletedBookIds.filterNot { it == entry.id }
+            val nextIndex = index.copy(
+                seeded = true,
+                books = updatedBooks,
+                deletedBookIds = nextDeleted
+            )
+            writeAtomic(indexFile, json.encodeToString(nextIndex))
+            SyncUpsertResult(
+                books = sortBooks(updatedBooks),
+                wasNew = existing == null
+            )
+        }
+    }
 
     suspend fun loadBookContent(bookId: String): BookContent? =
         withContext(Dispatchers.IO) {
@@ -94,7 +175,8 @@ class LibraryStore(
                         currentChapterIndex = safeChapter,
                         currentParagraphIndex = safePara,
                         progressFraction = progress,
-                        lastOpenedAtMillis = openedAtMillis
+                        lastOpenedAtMillis = openedAtMillis,
+                        isNew = false
                     )
                 }
             }
@@ -110,7 +192,11 @@ class LibraryStore(
                 bookFile(bookId).delete()
                 val index = readIndexLocked()
                 val updated = index.books.filterNot { it.id == bookId }
-                writeAtomic(indexFile, json.encodeToString(index.copy(books = updated)))
+                val nextDeleted = (index.deletedBookIds + bookId).distinct()
+                writeAtomic(
+                    indexFile,
+                    json.encodeToString(index.copy(books = updated, deletedBookIds = nextDeleted))
+                )
                 sortBooks(updated)
             }
         }
@@ -157,7 +243,8 @@ class LibraryStore(
 
         private fun sortBooks(books: List<BookMeta>): List<BookMeta> =
             books.sortedWith(
-                compareByDescending<BookMeta> { it.lastOpenedAtMillis }
+                compareByDescending<BookMeta> { it.isNew }
+                    .thenByDescending { it.lastOpenedAtMillis }
                     .thenByDescending { it.addedAtMillis }
             )
     }

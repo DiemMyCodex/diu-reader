@@ -5,10 +5,8 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +25,6 @@ import com.diu.reader.sleep.SleepTimerMath
 import com.diu.reader.ui.components.NightComfortOverlay
 import com.diu.reader.ui.components.NightControlSheet
 import com.diu.reader.ui.components.NightControlTab
-import com.diu.reader.ui.components.PasteBookSheet
 import com.diu.reader.ui.library.LibraryScreen
 import com.diu.reader.ui.reader.ReaderScreen
 import com.diu.reader.ui.theme.DiuTheme
@@ -49,18 +46,10 @@ class MainActivity : ComponentActivity() {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val timerState by viewModel.timerState.collectAsStateWithLifecycle()
             val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+            val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
 
             var nightControlTab by remember { mutableStateOf<NightControlTab?>(null) }
-            var pasteSheetOpen by remember { mutableStateOf(false) }
             var readerChromeVisible by remember { mutableStateOf(false) }
-
-            val filePickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument()
-            ) { uri ->
-                if (uri != null) {
-                    viewModel.importFromUri(uri)
-                }
-            }
 
             LaunchedEffect(settings.appBrightness, timerState.fadeFactor, timerState.isCompleted) {
                 val effective = SleepTimerMath.computeEffectiveBrightness(
@@ -102,24 +91,14 @@ class MainActivity : ComponentActivity() {
                             books = books,
                             settings = settings,
                             timerState = timerState,
+                            isSyncing = isSyncing,
                             statusMessage = statusMessage,
                             onClearStatusMessage = viewModel::clearStatusMessage,
                             onOpenBook = { id ->
                                 readerChromeVisible = false
                                 viewModel.openBook(id)
                             },
-                            onImportFileClick = {
-                                filePickerLauncher.launch(
-                                    arrayOf(
-                                        "application/epub+zip",
-                                        "text/plain",
-                                        "text/markdown",
-                                        "text/*",
-                                        "application/octet-stream"
-                                    )
-                                )
-                            },
-                            onOpenPasteSheet = { pasteSheetOpen = true },
+                            onSyncBooks = { viewModel.syncCatalogFromCloud(manual = true) },
                             onOpenNightControl = { tab -> nightControlTab = tab },
                             onDeleteBook = viewModel::deleteBook
                         )
@@ -168,17 +147,6 @@ class MainActivity : ComponentActivity() {
                         onStartTimer = viewModel::startSleepTimer,
                         onAddTimerMinutes = viewModel::addSleepTimerMinutes,
                         onCancelTimer = viewModel::cancelSleepTimer
-                    )
-                }
-
-                if (pasteSheetOpen) {
-                    PasteBookSheet(
-                        onDismiss = { pasteSheetOpen = false },
-                        onSave = { title, author, raw ->
-                            pasteSheetOpen = false
-                            readerChromeVisible = false
-                            viewModel.importPastedBook(title, author, raw)
-                        }
                     )
                 }
             }

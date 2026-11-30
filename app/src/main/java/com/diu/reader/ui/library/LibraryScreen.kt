@@ -23,13 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,11 +61,11 @@ fun LibraryScreen(
     books: List<BookMeta>,
     settings: ReaderSettings,
     timerState: SleepTimerState,
+    isSyncing: Boolean,
     statusMessage: String?,
     onClearStatusMessage: () -> Unit,
     onOpenBook: (String) -> Unit,
-    onImportFileClick: () -> Unit,
-    onOpenPasteSheet: () -> Unit,
+    onSyncBooks: () -> Unit,
     onOpenNightControl: (NightControlTab) -> Unit,
     onDeleteBook: (String) -> Unit
 ) {
@@ -73,7 +73,9 @@ fun LibraryScreen(
     var pendingDeleteBook by remember { mutableStateOf<BookMeta?>(null) }
 
     val continueBook = remember(books) {
-        books.firstOrNull { it.lastOpenedAtMillis > 0L } ?: books.firstOrNull()
+        books.firstOrNull { it.isNew }
+            ?: books.firstOrNull { it.lastOpenedAtMillis > 0L }
+            ?: books.firstOrNull()
     }
 
     Column(
@@ -103,7 +105,7 @@ fun LibraryScreen(
                     color = palette.textPrimary
                 )
                 Text(
-                    text = "Đọc chậm, dịu mắt, dễ vào giấc",
+                    text = "Đọc chậm, dịu mắt, tự cập nhật sách mới",
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.textSecondary
                 )
@@ -163,9 +165,9 @@ fun LibraryScreen(
             }
 
             item(key = "quick_actions") {
-                QuickActionsRow(
-                    onImportFileClick = onImportFileClick,
-                    onPasteClick = onOpenPasteSheet,
+                QuickActionsSection(
+                    isSyncing = isSyncing,
+                    onSyncBooks = onSyncBooks,
                     onSoundClick = { onOpenNightControl(NightControlTab.AUDIO) },
                     onTimerClick = { onOpenNightControl(NightControlTab.TIMER) }
                 )
@@ -180,7 +182,7 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Tủ sách offline",
+                        text = "Tủ sách của bạn",
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.textPrimary
                     )
@@ -211,7 +213,7 @@ fun LibraryScreen(
                                 color = palette.textPrimary
                             )
                             Text(
-                                text = "Nhập file EPUB, TXT, Markdown hoặc dán đoạn truyện để bắt đầu đọc.",
+                                text = "Chạm Cập nhật sách mới để tải toàn bộ sách từ kho Dịu về máy đọc offline.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = palette.textSecondary
                             )
@@ -240,8 +242,8 @@ fun LibraryScreen(
             containerColor = palette.surface,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
-            title = { Text("Xóa khỏi tủ sách?") },
-            text = { Text("Cuốn \"${target.title}\" sẽ bị xóa khỏi bộ nhớ ứng dụng.") },
+            title = { Text("Xóa khỏi máy?") },
+            text = { Text("Cuốn \"${target.title}\" sẽ bị xóa khỏi bộ nhớ offline. Bạn vẫn có thể bấm Cập nhật sách mới để tải lại bất cứ lúc nào.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -343,7 +345,10 @@ private fun ContinueReadingCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (book.isNew) palette.accent.copy(alpha = 0.65f) else palette.border
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
@@ -363,7 +368,11 @@ private fun ContinueReadingCard(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (book.lastOpenedAtMillis > 0L) "ĐỌC TIẾP ĐÊM NAY" else "GỢI Ý CHO ĐÊM NAY",
+                    text = when {
+                        book.isNew -> "CUỐN MỚI TỪ KHO DỊU"
+                        book.lastOpenedAtMillis > 0L -> "ĐỌC TIẾP ĐÊM NAY"
+                        else -> "GỢI Ý CHO ĐÊM NAY"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.accent
                 )
@@ -392,8 +401,12 @@ private fun ContinueReadingCard(
                 Text(
                     text = "${book.author} · ~${book.estimatedMinutes} phút đọc",
                     style = MaterialTheme.typography.labelMedium,
-                    color = palette.textMuted
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "${(book.progressFraction * 100f).roundToInt()}%",
                     style = MaterialTheme.typography.labelMedium,
@@ -414,32 +427,51 @@ private fun ContinueReadingCard(
 }
 
 @Composable
-private fun QuickActionsRow(
-    onImportFileClick: () -> Unit,
-    onPasteClick: () -> Unit,
+private fun QuickActionsSection(
+    isSyncing: Boolean,
+    onSyncBooks: () -> Unit,
     onSoundClick: () -> Unit,
     onTimerClick: () -> Unit
 ) {
+    val palette = LocalDiuPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.accentMuted,
+            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .clickable(enabled = !isSyncing, onClick = onSyncBooks)
         ) {
-            ActionTile(
-                label = "Nhập EPUB / TXT",
-                icon = Icons.Rounded.UploadFile,
-                highlighted = true,
-                onClick = onImportFileClick,
-                modifier = Modifier.weight(1f)
-            )
-            ActionTile(
-                label = "Dán chữ",
-                icon = Icons.Rounded.ContentPaste,
-                highlighted = false,
-                onClick = onPasteClick,
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                if (isSyncing) {
+                    CircularProgressIndicator(
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudSync,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = if (isSyncing) "Đang đồng bộ sách từ kho Dịu..." else "Cập nhật sách mới",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary
+                )
+            }
         }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -447,14 +479,12 @@ private fun QuickActionsRow(
             ActionTile(
                 label = "Âm thanh ru ngủ",
                 icon = Icons.Rounded.GraphicEq,
-                highlighted = false,
                 onClick = onSoundClick,
                 modifier = Modifier.weight(1f)
             )
             ActionTile(
                 label = "Hẹn giờ mờ dần",
                 icon = Icons.Rounded.Timer,
-                highlighted = false,
                 onClick = onTimerClick,
                 modifier = Modifier.weight(1f)
             )
@@ -466,18 +496,14 @@ private fun QuickActionsRow(
 private fun ActionTile(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    highlighted: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalDiuPalette.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (highlighted) palette.accentMuted else palette.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (highlighted) palette.accent.copy(alpha = 0.55f) else palette.border
-        ),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border),
         modifier = modifier
             .height(52.dp)
             .clickable(onClick = onClick)
@@ -490,7 +516,7 @@ private fun ActionTile(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (highlighted) palette.accent else palette.textSecondary,
+                tint = palette.textSecondary,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -515,7 +541,10 @@ private fun BookListCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (book.isNew) palette.accent.copy(alpha = 0.55f) else palette.border
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
@@ -534,6 +563,20 @@ private fun BookListCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (book.isNew) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.accent)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Mới",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.onAccent
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -541,7 +584,7 @@ private fun BookListCard(
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = book.sourceType.badgeLabel,
+                            text = book.displayBadge,
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.accent
                         )

@@ -13,7 +13,6 @@
 }
 
 -dontwarn kotlinx.serialization.**
--dontwarn org.jsoup.**
 -dontwarn javax.annotation.**
 -dontwarn java.lang.invoke.**
 -dontwarn sun.misc.Unsafe

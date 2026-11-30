@@ -1,21 +1,16 @@
 package com.diu.reader
 
 import android.app.Application
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.diu.reader.audio.SleepAudioService
-import com.diu.reader.data.BookImporter
-import com.diu.reader.data.ImportResult
+import com.diu.reader.data.RemoteCatalogClient
 import com.diu.reader.model.AmbientTrack
 import com.diu.reader.model.BookContent
 import com.diu.reader.model.BookMeta
 import com.diu.reader.model.ReaderSettings
 import com.diu.reader.model.SleepTimerState
-import com.diu.reader.sleep.SleepTimerMath
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +18,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Immutable
 data class ActiveBookSession(
@@ -47,6 +41,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
     val settings: StateFlow<ReaderSettings> = settingsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -58,6 +55,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             _books.value = libraryStore.loadLibrary()
+            syncCatalogFromCloud(manual = false)
         }
 
         viewModelScope.launch {
@@ -95,6 +93,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         timerLabel = timerText
                     )
                 }
+            }
+        }
+    }
+
+    fun syncCatalogFromCloud(manual: Boolean) {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                val catalogResult = RemoteCatalogClient.fetchCatalog()
+                val catalog = catalogResult.getOrElse {
+                    if (manual) {
+                        _statusMessage.value = "Chế độ offline · Chưa kết nối được kho sách Dịu."
+                    }
+                    return@launch
+                }
+
+                val currentById = _books.value.associateBy { it.id }
+                val deletedIds = libraryStore.getDeletedBookIds()
+                var addedCount = 0
+                var updatedCount = 0
+
+                for (entry in catalog.books) {
+                    val existing = currentById[entry.id]
+                    if (existing == null && entry.id in deletedIds && !manual) {
+                        continue
+                    }
+                    val needsDownload = existing == null ||
+                        entry.updatedAtMillis > existing.remoteUpdatedAtMillis ||
+                        !libraryStore.hasBookContent(entry.id)
+
+                    if (!needsDownload) continue
+
+                    val contentResult = RemoteCatalogClient.fetchBookContent(entry.contentUrl)
+                    val content = contentResult.getOrNull() ?: continue
+                    val upsert = libraryStore.upsertSyncedBook(entry = entry, content = content)
+                    _books.value = upsert.books
+                    if (upsert.wasNew) {
+                        addedCount++
+                    } else {
+                        updatedCount++
+                    }
+                }
+
+                when {
+                    addedCount > 0 && updatedCount > 0 ->
+                        _statusMessage.value = "Đã tải $addedCount cuốn mới và cập nhật $updatedCount cuốn."
+                    addedCount > 0 ->
+                        _statusMessage.value = "Đã tải $addedCount cuốn sách mới từ kho Dịu."
+                    updatedCount > 0 ->
+                        _statusMessage.value = "Đã cập nhật nội dung mới cho $updatedCount cuốn."
+                    manual ->
+                        _statusMessage.value = "Tủ sách đã là bản mới nhất (${catalog.books.size} cuốn)."
+                }
+            } finally {
+                _isSyncing.value = false
             }
         }
     }
@@ -167,31 +221,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun importFromUri(uri: Uri) {
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val fileName = resolveDisplayName(uri)
-                runCatching {
-                    app.contentResolver.openInputStream(uri)?.use { stream ->
-                        BookImporter.importStream(stream, fileName)
-                    } ?: ImportResult.Failure("Không thể đọc tệp đã chọn.")
-                }.getOrElse { error ->
-                    ImportResult.Failure("Lỗi nhập tệp: ${error.message ?: "không xác định"}")
-                }
-            }
-            handleImportResult(result)
-        }
-    }
-
-    fun importPastedBook(title: String, author: String, rawText: String) {
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.Default) {
-                BookImporter.importPastedText(title = title, author = author, rawText = rawText)
-            }
-            handleImportResult(result)
-        }
-    }
-
     fun startSleepTimer(minutes: Int) {
         sleepTimer.start(minutes = minutes, fadeEnabled = settings.value.fadeOutEnabled)
     }
@@ -210,35 +239,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearStatusMessage() {
         _statusMessage.value = null
-    }
-
-    private suspend fun handleImportResult(result: ImportResult) {
-        when (result) {
-            is ImportResult.Success -> {
-                val updated = libraryStore.saveImportedBook(result.meta, result.content)
-                _books.value = updated
-                _statusMessage.value = "Đã thêm \"${result.meta.title}\" (${result.meta.chapterCount} phần)."
-                _activeBook.value = ActiveBookSession(meta = result.meta, content = result.content)
-            }
-            is ImportResult.Failure -> {
-                _statusMessage.value = result.reason
-            }
-        }
-    }
-
-    private fun resolveDisplayName(uri: Uri): String {
-        val cursor = runCatching {
-            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        }.getOrNull()
-        cursor?.use {
-            if (it.moveToFirst()) {
-                val colIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (colIndex >= 0) {
-                    val name = it.getString(colIndex)
-                    if (!name.isNullOrBlank()) return name
-                }
-            }
-        }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "SachMoi.txt"
     }
 }
