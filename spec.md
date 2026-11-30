@@ -52,4 +52,4 @@
   - Node static audit verifying XML well-formedness, YAML CI keys, zero emojis, balanced Kotlin delimiters, `R.*` refs, and internal imports.
 - Remote CI gates (`.github/workflows/ci.yml` on GitHub Actions `ubuntu-latest`, JDK 21):
   - `./gradlew :app:testArm64DebugUnitTest --console=plain` (passes `BookImporterTest`, `SleepTimerMathTest`, `AmbientSynthesizerTest`, `LibraryStoreTest`)
-  - `./gradlew :app:assembleArm64Release -x lintVitalArm64Release -x lintVitalAnalyzeArm64Release -x lintVitalAnalyzeRelease --console=plain` (outputs ARM64 APK artifact)
+  - `./gradlew :app:assembleArm64Release -x lintVitalArm64Release -x lintVitalAnalyzeArm64Release --console=plain` (outputs ARM64 APK artifact)

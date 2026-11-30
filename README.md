@@ -12,4 +12,4 @@
 Project được cấu hình build qua [`.github/workflows/ci.yml`](.github/workflows/ci.yml) trên `ubuntu-latest` + JDK 21:
 
 - Unit tests: `./gradlew :app:testArm64DebugUnitTest --console=plain`
-- ARM64 Release APK: `./gradlew :app:assembleArm64Release -x lintVitalArm64Release -x lintVitalAnalyzeArm64Release -x lintVitalAnalyzeRelease --console=plain`
+- ARM64 Release APK: `./gradlew :app:assembleArm64Release -x lintVitalArm64Release -x lintVitalAnalyzeArm64Release --console=plain`

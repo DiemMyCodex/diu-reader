@@ -77,7 +77,7 @@ jobs:
           DIU_KEYSTORE_PASSWORD: ${{ secrets.DIU_KEYSTORE_PASSWORD }}
           DIU_KEY_ALIAS: ${{ secrets.DIU_KEY_ALIAS }}
           DIU_KEY_PASSWORD: ${{ secrets.DIU_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleArm64Release -x lintVitalArm64Release -x lintVitalAnalyzeArm64Release -x lintVitalAnalyzeRelease --console=plain
+        run: ./gradlew :app:assembleArm64Release -x lintVitalArm64Release -x lintVitalAnalyzeArm64Release --console=plain
 
       - name: Upload ARM64 Release APK
         uses: actions/upload-artifact@v4
