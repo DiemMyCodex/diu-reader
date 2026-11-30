@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dịu</string>
+    <string name="sleep_channel_name">Âm thanh ru ngủ</string>
+    <string name="sleep_channel_desc">Phát âm thanh nền dịu nhẹ và hẹn giờ ngủ</string>
+</resources>
